@@ -129,13 +129,13 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def get_domains(self, params, item=None):
         rows = self.app.store.query(
-            "SELECT d.*, (SELECT COUNT(*) FROM mailboxes b WHERE b.domain = d.name AND b.deleted_at IS NULL)"
-            " AS mailbox_count,"
+            "SELECT d.*, (SELECT COUNT(*) FROM mailboxes b WHERE b.deleted_at IS NULL"
+            " AND (b.domain = d.name OR (d.subdomains = 1 AND b.domain LIKE '%.' || d.name))) AS mailbox_count,"
             " (SELECT COUNT(*) FROM scenario_domains sd WHERE sd.domain_id = d.id) AS scenario_count"
             " FROM domains d ORDER BY d.id"
         )
         for row in rows:
-            row["enabled"] = bool(row["enabled"])
+            row["enabled"], row["subdomains"] = bool(row["enabled"]), bool(row["subdomains"])
         self.send_json(200, {"domains": rows})
 
     def post_domains(self, params, item=None):
@@ -155,21 +155,42 @@ class ApiHandler(BaseHTTPRequestHandler):
             raise ValueError("域名格式不正确：%s" % name)
         try:
             new_id = store.insert(
-                "INSERT INTO domains (name, enabled, note, created_at) VALUES (?, ?, ?, ?)",
-                (name, int(bool(params.get("enabled", True))), str(params.get("note", "")).strip(), time.time()),
+                "INSERT INTO domains (name, enabled, subdomains, note, created_at) VALUES (?, ?, ?, ?, ?)",
+                (
+                    name,
+                    int(bool(params.get("enabled", True))),
+                    int(bool(params.get("subdomains", False))),
+                    str(params.get("note", "")).strip(),
+                    time.time(),
+                ),
             )
         except sqlite3.IntegrityError:
             raise ValueError("域名已存在：%s" % name)
         self.send_json(200, {"id": new_id, "name": name})
 
+    def guard_collectors(self, name, subdomains_only):
+        """Refuse to stop taking mail for a domain (or only its subdomains) while a collector address needs it."""
+        store = self.app.store
+        for source in store.collectors().values():
+            domain = source["collector"].rpartition("@")[2]
+            if store.owner(domain) == name and not (subdomains_only and domain == name):
+                where = "这个域名的子域名" if domain != name else "这个域名"
+                raise ValueError("来源「%s」的收集地址在%s下，请先修改或删除该来源" % (source["name"], where))
+
     def put_domains(self, params, item=None):
         store, domain_id = self.app.store, int(item or 0)
-        rows = store.query("SELECT enabled, note FROM domains WHERE id = ?", (domain_id,))
+        rows = store.query("SELECT name, enabled, subdomains, note FROM domains WHERE id = ?", (domain_id,))
         if not rows:
             raise LookupError(item)
         enabled = int(bool(params.get("enabled", rows[0]["enabled"])))
+        subdomains = int(bool(params.get("subdomains", rows[0]["subdomains"])))
         note = str(params.get("note", rows[0]["note"])).strip()
-        store.execute("UPDATE domains SET enabled = ?, note = ? WHERE id = ?", (enabled, note, domain_id))
+        if rows[0]["subdomains"] and not subdomains:
+            self.guard_collectors(rows[0]["name"], subdomains_only=True)
+        store.execute(
+            "UPDATE domains SET enabled = ?, subdomains = ?, note = ? WHERE id = ?",
+            (enabled, subdomains, note, domain_id),
+        )
         self.send_json(200, {"id": domain_id})
 
     def delete_domains(self, params, item=None):
@@ -177,9 +198,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         rows = store.query("SELECT name FROM domains WHERE id = ?", (domain_id,))
         if not rows:
             raise LookupError(item)
-        for source in store.collectors().values():
-            if source["collector"].endswith("@" + rows[0]["name"]):
-                raise ValueError("来源「%s」的收集地址在这个域名下，请先修改或删除该来源" % source["name"])
+        self.guard_collectors(rows[0]["name"], subdomains_only=False)
         store.execute("DELETE FROM domains WHERE id = ?", (domain_id,))
         store.execute("DELETE FROM scenario_domains WHERE domain_id = ?", (domain_id,))
         self.send_json(200, {"id": domain_id})
@@ -227,7 +246,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         collector = fields["collector"]
         if len(collector) > 254 or not _EMAIL.fullmatch(collector):
             raise ValueError("收集地址格式不正确：%s" % collector)
-        own_domain = collector.rpartition("@")[2] in store.domain_names()
+        own_domain = store.owns(collector.rpartition("@")[2])
         if not own_domain and not store.query("SELECT 1 FROM accounts WHERE address = ?", (collector,)):
             raise ValueError("收集地址必须是已添加域名下的邮箱，或一个已接入的邮箱账号：%s" % collector)
         box = store.mailbox(collector)
@@ -349,7 +368,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         for address, client_id, refresh_token, _ in lines:
             if len(address) > 254 or not _EMAIL.fullmatch(address):
                 raise ValueError("邮箱地址格式不正确：%s" % address)
-            if address.lower().rpartition("@")[2] in store.domain_names():
+            if store.owns(address.lower().rpartition("@")[2]):
                 raise ValueError("自有域名下的邮箱不需要接入：%s" % address)
             if not client_id or not refresh_token:
                 raise ValueError("%s 缺少 client_id 或 refresh_token" % address)
@@ -427,7 +446,7 @@ class ApiHandler(BaseHTTPRequestHandler):
     def save_signed_in(self, address, refresh_token):
         """Add the account someone just signed in to, or renew its token when it is already here."""
         store, client_id = self.app.store, self.app.cfg.ms_client_id
-        if address.rpartition("@")[2] in store.domain_names():
+        if store.owns(address.rpartition("@")[2]):
             raise ValueError("自有域名下的邮箱不需要接入：%s" % address)
         added = bool(store.add_account("outlook", address, client_id, refresh_token))
         if not added:
@@ -480,7 +499,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         address = str(params.get("address", "")).strip().lower()
         if len(address) > 254 or not _EMAIL.fullmatch(address):
             raise ValueError("邮箱地址格式不正确：%s" % address)
-        if address.rpartition("@")[2] in store.domain_names():
+        if store.owns(address.rpartition("@")[2]):
             raise ValueError("不能转发到本系统自己的域名：%s" % address)
         if len(store.query("SELECT id FROM forwards")) >= MAX_FORWARDS:
             raise ValueError("转发邮箱最多 %d 个" % MAX_FORWARDS)
@@ -762,8 +781,9 @@ class ApiHandler(BaseHTTPRequestHandler):
             usable = store.usable_domains(scenario["id"])
             if not usable:
                 raise ValueError("该场景没有可用的域名，请先在域名管理中添加或启用域名")
-            domain = str(params.get("domain", "")).strip().lower() or secrets.choice(usable)
-            if domain not in usable:
+            domain = str(params.get("domain", "")).strip().lower().lstrip("@") or secrets.choice(usable)
+            parent = store.owner(domain) if len(domain) <= 253 and _DOMAIN.fullmatch(domain) else None
+            if domain not in usable and not (parent != domain and parent in usable):
                 raise ValueError("该场景不能使用域名：%s" % domain)
             address = store.create_local_mailbox(domain, scenario["id"])
         self.send_json(200, self.mailbox_rows(" AND b.address = ?", (address,))[0])
@@ -899,7 +919,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         recipients = [str(value).strip() for value in recipients if str(value).strip()]
         subject = re.sub(r"[\r\n]+", " ", str(params.get("subject", ""))).strip()
         text, rich = str(params.get("text", "")), str(params.get("html", ""))
-        if not _EMAIL.fullmatch(sender) or sender.rpartition("@")[2] not in store.domain_names():
+        if not _EMAIL.fullmatch(sender) or not store.owns(sender.rpartition("@")[2]):
             raise ValueError("发件地址必须是已添加域名下的邮箱：%s" % sender)
         if not recipients or len(recipients) > 20:
             raise ValueError("收件人数量必须在 1 到 20 之间")

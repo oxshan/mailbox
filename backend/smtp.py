@@ -44,7 +44,7 @@ class SmtpSession:
                 match = _ADDRESS.search(arg)
                 address = (match.group(1) if match else arg.partition(":")[2]).strip().lower()
                 local, _, domain = address.rpartition("@")
-                if not local or domain not in self.app.store.domain_names():
+                if not local or not self.app.store.owns(domain):
                     await self.reply("550 No such user here")
                 elif self.app.store.is_disabled(address):
                     await self.reply("550 Mailbox disabled")

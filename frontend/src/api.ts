@@ -74,6 +74,7 @@ export interface Domain {
   id: number
   name: string
   enabled: boolean
+  subdomains: boolean
   note: string
   mailbox_count: number
   scenario_count: number
@@ -203,9 +204,9 @@ async function request<T>(path: string, { method = 'GET', params = {}, body }: R
 
 export const api = {
   domains: () => request<{ domains: Domain[] }>('domains').then((r) => r.domains),
-  createDomain: (name: string, note: string) =>
-    request<{ id: number }>('domains', { method: 'POST', body: { name, note } }),
-  updateDomain: (id: number, changes: { enabled?: boolean; note?: string }) =>
+  createDomain: (name: string, note: string, subdomains: boolean) =>
+    request<{ id: number }>('domains', { method: 'POST', body: { name, note, subdomains } }),
+  updateDomain: (id: number, changes: { enabled?: boolean; subdomains?: boolean; note?: string }) =>
     request<{ id: number }>(`domains/${id}`, { method: 'PUT', body: changes }),
   deleteDomain: (id: number) => request<{ id: number }>(`domains/${id}`, { method: 'DELETE' }),
   checkDomain: (name: string) => request<DomainCheck>('domains/check', { method: 'POST', body: { name } }),

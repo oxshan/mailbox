@@ -13,7 +13,7 @@ const statusLabel: Record<DomainCheck['status'], string> = {
 }
 
 const domains = ref<Domain[]>([])
-const form = reactive({ name: '', note: '' })
+const form = reactive({ name: '', note: '', subdomains: false })
 const editing = ref<Domain | null>(null)
 const saving = ref(false)
 const checks = reactive<Record<number, DomainCheck | 'loading'>>({})
@@ -28,19 +28,19 @@ async function load() {
 
 function reset() {
   editing.value = null
-  Object.assign(form, { name: '', note: '' })
+  Object.assign(form, { name: '', note: '', subdomains: false })
 }
 
 function edit(item: Domain) {
   editing.value = item
-  Object.assign(form, { name: item.name, note: item.note })
+  Object.assign(form, { name: item.name, note: item.note, subdomains: item.subdomains })
 }
 
 async function save() {
   saving.value = true
   try {
-    if (editing.value) await api.updateDomain(editing.value.id, { note: form.note })
-    else await api.createDomain(form.name, form.note)
+    if (editing.value) await api.updateDomain(editing.value.id, { note: form.note, subdomains: form.subdomains })
+    else await api.createDomain(form.name, form.note, form.subdomains)
     notify(editing.value ? '已保存' : '已添加域名，记得配置 MX 记录')
     reset()
     await load()
@@ -55,6 +55,16 @@ async function toggle(item: Domain) {
   try {
     await api.updateDomain(item.id, { enabled: !item.enabled })
     notify(item.enabled ? `已停用 ${item.name}，不再用它生成新邮箱` : `已启用 ${item.name}`)
+    await load()
+  } catch (err) {
+    fail(err, '操作失败')
+  }
+}
+
+async function toggleSubdomains(item: Domain) {
+  try {
+    await api.updateDomain(item.id, { subdomains: !item.subdomains })
+    notify(item.subdomains ? `${item.name} 的子域名不再收信` : `已开启子域名收信：*.${item.name}`)
     await load()
   } catch (err) {
     fail(err, '操作失败')
@@ -111,6 +121,7 @@ onMounted(load)
             <tr>
               <th>域名</th>
               <th>状态</th>
+              <th>子域名</th>
               <th>MX 检测</th>
               <th>备注</th>
               <th class="num">邮箱数</th>
@@ -135,6 +146,20 @@ onMounted(load)
                 </button>
                 <span class="switch-label">{{ item.enabled ? '启用' : '停用' }}</span>
               </td>
+              <td>
+                <button
+                  class="switch"
+                  type="button"
+                  role="switch"
+                  :aria-checked="item.subdomains"
+                  :aria-label="`${item.name} 子域名收信`"
+                  :title="`接收 *.${item.name} 的邮件`"
+                  @click="toggleSubdomains(item)"
+                >
+                  <span class="knob"></span>
+                </button>
+                <span class="switch-label">{{ item.subdomains ? '收信' : '不收' }}</span>
+              </td>
               <td class="clip">
                 <span v-if="checks[item.id] === 'loading'" class="muted">检测中…</span>
                 <span v-else-if="result(item.id)" class="tag" :class="result(item.id)!.status" :title="result(item.id)!.message">
@@ -150,7 +175,7 @@ onMounted(load)
                 <button class="icon-btn" type="button" title="检测 MX" :aria-label="`检测 ${item.name}`" @click="check(item)">
                   <Icon name="refresh" :class="{ spin: checks[item.id] === 'loading' }" />
                 </button>
-                <button class="icon-btn" type="button" title="编辑备注" :aria-label="`编辑 ${item.name}`" @click="edit(item)">
+                <button class="icon-btn" type="button" title="编辑" :aria-label="`编辑 ${item.name}`" @click="edit(item)">
                   <Icon name="pencil" />
                 </button>
                 <button class="icon-btn danger" type="button" title="删除" :aria-label="`删除 ${item.name}`" @click="remove(item)">
@@ -199,9 +224,19 @@ onMounted(load)
           <input id="domain-note" v-model="form.note" maxlength="80" placeholder="可选" />
         </div>
         <div class="field">
+          <span class="label">子域名</span>
+          <div class="checks">
+            <label class="check">
+              <input v-model="form.subdomains" type="checkbox" />
+              <span>同时接收 <code>*.{{ form.name.trim().replace(/^@/, '') || 'example.com' }}</code> 的邮件</span>
+            </label>
+          </div>
+        </div>
+        <div class="field">
           <span class="label">DNS 配置</span>
           <p class="hint">
             域名需要一条 MX 记录指向本服务器的主机名（主机名用 A 记录指向服务器 IP，Cloudflare 上要关闭代理）。配好后点“检测 MX”确认。
+            接收子域名时，再加一条名称为 <code>*</code> 的 MX 记录。
           </p>
         </div>
         <div class="form-actions">

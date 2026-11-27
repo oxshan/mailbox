@@ -8,7 +8,7 @@
 
 ## 功能
 
-- **无限邮箱**：已添加域名下的任意地址都能收信，不必预先创建
+- **无限邮箱**：已添加域名下的任意地址都能收信，不必预先创建；打开域名的“子域名”开关后，`*.域名` 下的任意地址也能收信
 - **生成邮箱**：接口一次调用返回一个可用地址，可以来自自有域名，也可以来自外部来源
 - **外部来源**：接入 addy.io 和 Duck（DuckDuckGo Email Protection），用它们的别名作为邮箱，在同一个后台里生成、停用、删除
 - **邮箱账号**：接入 Outlook / Hotmail 邮箱，由本系统登录读取，和其他邮箱在同一个列表里查看；也可以作为 addy、Duck 的收集地址
@@ -63,8 +63,15 @@ MAIL_DOMAINS=a.com,b.com API_KEY=你的密钥 python3 server.py
    |---|---|---|---|
    | MX | `@` | `mail.a.com` | 10 |
 
+3. 打开了“子域名”开关的域名（比如 `a.com`，要收 `x@foo.a.com`），再加一条通配 MX 记录：
+
+   | 类型 | 名称 | 内容 | 优先级 |
+   |---|---|---|---|
+   | MX | `*` | `mail.a.com` | 10 |
+
 注意事项：
 
+- 子域名开关只影响没有单独添加的子域名。单独添加过的子域名（比如 `foo.a.com`）按它自己的设置收信。生成邮箱时 `domain` 可以填 `foo.a.com` 这样的子域名，用的是父域名的启用状态和场景关联。
 - 使用 Cloudflare 时，A 记录的代理状态必须是“仅 DNS”（灰色云朵），并且要关闭域名的 Email Routing，否则邮件会被 Cloudflare 收走。
 - 服务器的安全组或防火墙要放行入站 TCP 25。
 - 配好后可以在看板的“域名管理”里点“检测 MX”确认。
@@ -231,7 +238,7 @@ invite code[:：]\s*([A-Z0-9]{4}-[A-Z0-9]{4})
 |---|---|---|
 | `scenario` | 否 | 业务场景标识，默认 `default` |
 | `source` | 否 | 外部来源的 ID。不传时按场景决定，见“核心概念” |
-| `domain` | 否 | 指定自有域名，必须是该场景可用的域名。不能和 `source` 同时传 |
+| `domain` | 否 | 指定自有域名，必须是该场景可用的域名，或其中打开了子域名开关的域名的子域名（如 `foo.a.com`）。不能和 `source` 同时传 |
 
 ```bash
 curl -X POST -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
@@ -476,12 +483,12 @@ curl -X POST -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/domains` | 列表 |
-| POST | `/api/domains` | 添加，请求体 `name`（必填）、`note`、`enabled`，返回 `{"id", "name"}` |
-| PUT | `/api/domains/{id}` | 修改 `enabled` 或 `note`，域名本身不可改 |
-| DELETE | `/api/domains/{id}` | 删除，之后发往该域名的邮件会被拒收；有来源的收集地址在这个域名下时拒绝 |
+| POST | `/api/domains` | 添加，请求体 `name`（必填）、`note`、`enabled`、`subdomains`（是否接收子域名，默认 `false`），返回 `{"id", "name"}` |
+| PUT | `/api/domains/{id}` | 修改 `enabled`、`subdomains` 或 `note`，域名本身不可改；有来源的收集地址在它的子域名下时不能关闭 `subdomains` |
+| DELETE | `/api/domains/{id}` | 删除，之后发往该域名的邮件会被拒收；有来源的收集地址在这个域名（或经它收信的子域名）下时拒绝 |
 | POST | `/api/domains/check` | 检测 MX，请求体 `name` |
 
-列表项：`id`、`name`、`enabled`、`note`、`mailbox_count`、`scenario_count`、`created_at`。
+列表项：`id`、`name`、`enabled`、`subdomains`、`note`、`mailbox_count`（开了子域名时包含子域名下的邮箱）、`scenario_count`、`created_at`。
 
 MX 检测返回 `status`、`message`、`mx`（记录列表，如 `"10 mail.a.com"`）。`status` 取值：
 

@@ -287,6 +287,43 @@ class EndToEndTest(unittest.TestCase):
         self.api("/api/scenarios/%d" % scenario["id"], method="DELETE")
         self.assertEqual(self.api_error("/api/domains/%d" % c_id, method="DELETE")[0], 404)
 
+    def test_subdomains(self):
+        with self.assertRaises(smtplib.SMTPRecipientsRefused):
+            self.send("x@sub.a.test", "Hi", "code 1234")
+        self.assertEqual(self.api_error("/api/mailboxes", method="POST", body={"domain": "sub.a.test"})[0], 400)
+        a_id = self.domain_id("a.test")
+        self.assertFalse({d["name"]: d for d in self.api("/api/domains")["domains"]}["a.test"]["subdomains"])
+
+        self.api("/api/domains/%d" % a_id, method="PUT", body={"subdomains": True})
+        self.send("x@sub.a.test", "Hi", "code 1234")
+        self.send("y@deep.sub.a.test", "Hi", "code 5678")
+        self.assertEqual(self.code("x@sub.a.test")["verify_code"], "1234")
+        self.assertEqual(self.code("y@deep.sub.a.test")["verify_code"], "5678")
+        with self.assertRaises(smtplib.SMTPRecipientsRefused):
+            self.send("x@sub.b.test", "Hi", "code 1234")
+        with self.assertRaises(smtplib.SMTPRecipientsRefused):
+            self.send("x@aa.test", "Hi", "code 1234")
+        box = self.new_box(domain="new.a.test")
+        self.assertTrue(box["address"].endswith("@new.a.test"))
+        self.assertEqual(self.api_error("/api/mailboxes", method="POST", body={"domain": "new.b.test"})[0], 400)
+        listed = {d["name"]: d for d in self.api("/api/domains")["domains"]}
+        self.assertTrue(listed["a.test"]["subdomains"])
+        self.assertGreaterEqual(listed["a.test"]["mailbox_count"], 3)
+        self.assertEqual(self.api_error("/api/forwards", method="POST", body={"address": "me@x.a.test"})[0], 400)
+        source = self.api("/api/sources", method="POST", body={
+            "kind": "duck", "name": "子域名", "token": "t", "collector": "collect@in.a.test"})["id"]
+        self.assertIn("子域名", self.api_error("/api/domains/%d" % a_id, method="PUT", body={"subdomains": False})[1])
+        self.api("/api/sources/%d" % source, method="DELETE")
+
+        self.api("/api/domains/%d" % a_id, method="PUT", body={"subdomains": False})
+        with self.assertRaises(smtplib.SMTPRecipientsRefused):
+            self.send("x@sub.a.test", "Hi", "code 1234")
+        self.send("x@a.test", "Hi", "code 4321")
+
+        sub_id = self.api("/api/domains", method="POST", body={"name": "c.test", "subdomains": True})["id"]
+        self.send("x@mail.c.test", "Hi", "code 1111")
+        self.api("/api/domains/%d" % sub_id, method="DELETE")
+
     def test_domain_check(self):
         original, original_ip = mxcheck.resolve_mx, mxcheck.public_ip
         check = lambda: self.api("/api/domains/check", method="POST", body={"name": "a.test"})

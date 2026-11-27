@@ -133,11 +133,10 @@ class MailApp:
             return
         name, origin = parseaddr(origin)
         origin = origin.lower()
-        own = store.domain_names()
         targets = [
             row["address"]
             for row in store.query("SELECT address FROM forwards WHERE enabled = 1 ORDER BY id")
-            if row["address"] != origin and row["address"].rpartition("@")[2] not in own
+            if row["address"] != origin and not store.owns(row["address"].rpartition("@")[2])
         ]
         if not targets:
             return

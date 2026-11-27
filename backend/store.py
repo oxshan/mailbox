@@ -91,6 +91,7 @@ class Store:
         self.db.executescript("PRAGMA journal_mode=WAL;" + _SCHEMA + "PRAGMA user_version = %d;" % SCHEMA_VERSION)
         self.add_column("mailboxes", "account_id", "INTEGER")
         self.add_column("mails", "html", "TEXT NOT NULL DEFAULT ''")
+        self.add_column("domains", "subdomains", "INTEGER NOT NULL DEFAULT 0")
         self.execute(
             "INSERT OR IGNORE INTO scenarios (key, name, created_at) VALUES (?, '默认场景', ?)",
             (DEFAULT_SCENARIO, time.time()),
@@ -118,6 +119,22 @@ class Store:
 
     def domain_names(self):
         return {row["name"] for row in self.query("SELECT name FROM domains")}
+
+    def owner(self, domain):
+        """The added domain that takes mail for a domain: itself, or the nearest parent that accepts subdomains."""
+        domain = domain.lower().rstrip(".")
+        rows = {row["name"]: row["subdomains"] for row in self.query("SELECT name, subdomains FROM domains")}
+        if domain in rows:
+            return domain
+        labels = domain.split(".")
+        for i in range(1, len(labels) - 1):
+            parent = ".".join(labels[i:])
+            if rows.get(parent):
+                return parent
+        return None
+
+    def owns(self, domain):
+        return self.owner(domain) is not None
 
     def usable_domains(self, scenario_id):
         """Enabled domains a scenario may use: its linked ones, or every enabled domain when none are linked."""
@@ -230,8 +247,7 @@ class Store:
         for address in candidates:
             if address in known:
                 return address
-        own = self.domain_names()
-        outside = [a for a in recipients if a != source["collector"] and a.rsplit("@", 1)[1] not in own]
+        outside = [a for a in recipients if a != source["collector"] and not self.owns(a.rsplit("@", 1)[1])]
         if source["kind"] == "duck":
             outside = [a for a in outside if a.endswith("@duck.com")]
         else:
