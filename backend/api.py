@@ -61,10 +61,20 @@ def mask(token):
 
 class ApiHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    # Seconds a read or write on the connection may stall, so a client that sends slowly or goes quiet
+    # (including an idle keep-alive connection) does not hold a thread forever.
+    timeout = 30
     app = None
 
     def log_message(self, *args):
         pass
+
+    def end_headers(self):
+        # Other sites may not frame the dashboard (clickjacking); the dashboard's own mail frames still load.
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'self'")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        super().end_headers()
 
     def send_json(self, status, payload):
         if status == 200:

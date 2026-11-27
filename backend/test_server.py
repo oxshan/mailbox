@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import smtplib
+import socket
 import sqlite3
 import struct
 import tempfile
@@ -1177,6 +1178,27 @@ class EndToEndTest(unittest.TestCase):
         with mock.patch.object(trust.socket, "gethostbyaddr", return_value=("mail2.anonaddy.me", [], [])):
             with mock.patch.object(trust.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("10.0.0.9", 0))]):
                 self.assertEqual(trust.confirmed_host("185.70.196.149"), "")
+
+    def test_frame_protection_headers(self):
+        import http.client
+
+        for path, key in (("/", ""), ("/api/stats", "secret"), ("/api/stats", "wrong")):
+            connection = http.client.HTTPConnection("127.0.0.1", self.app.http_port, timeout=10)
+            connection.request("GET", path, headers={"X-API-Key": key})
+            response = connection.getresponse()
+            response.read()
+            connection.close()
+            self.assertEqual(response.getheader("X-Frame-Options"), "SAMEORIGIN", path)
+            self.assertEqual(response.getheader("Content-Security-Policy"), "frame-ancestors 'self'", path)
+            self.assertEqual(response.getheader("X-Content-Type-Options"), "nosniff", path)
+
+    def test_stalled_connection_is_dropped(self):
+        with mock.patch.object(self.app.http.RequestHandlerClass, "timeout", 0.5):
+            with socket.create_connection(("127.0.0.1", self.app.http_port), timeout=10) as sock:
+                sock.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n")
+                started = time.time()
+                self.assertEqual(sock.recv(1024), b"")
+                self.assertLess(time.time() - started, 5)
 
     def test_request_body_limits(self):
         import http.client
