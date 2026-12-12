@@ -143,6 +143,7 @@ onMounted(load)
     <span class="muted">对外接口 <code>/open/v1/</code> 的 OpenAPI 3.0 规范，支持 Agent 通过 API Key 直接拉取 JSON 文档</span>
   </header>
 
+  <div class="docs-page">
   <section class="panel docs-hero">
     <div class="docs-hero-top">
       <div>
@@ -243,4 +244,5 @@ onMounted(load)
       </div>
     </article>
   </section>
+  </div>
 </template>

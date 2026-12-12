@@ -1415,9 +1415,20 @@ fieldset.field > legend {
 }
 
 /* API Docs view */
+.docs-page {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 1px 2px 12px 1px;
+}
+
 .docs-hero {
+  flex-shrink: 0;
+  overflow: visible;
   padding: 16px;
-  margin-bottom: 14px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1480,6 +1491,8 @@ fieldset.field > legend {
 }
 
 .docs-card {
+  flex-shrink: 0;
+  overflow: visible;
   padding: 14px 16px;
   display: flex;
   flex-direction: column;
