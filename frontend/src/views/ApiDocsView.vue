@@ -29,10 +29,7 @@ const showRawJson = ref(false)
 
 const enabledKeys = computed(() => apiKeys.value.filter((k) => k.enabled && k.key))
 
-const baseUrl = computed(() => {
-  const servers = spec.value?.servers as Array<{ url?: string }> | undefined
-  return servers?.[0]?.url || window.location.origin
-})
+const baseUrl = computed(() => window.location.origin)
 
 const effectiveKey = computed(() => selectedKey.value.trim() || '<YOUR_API_KEY>')
 

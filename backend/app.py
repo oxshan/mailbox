@@ -5,6 +5,7 @@ import os
 from apiflask import APIFlask, HTTPError
 from flask import Response
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from accounts import AccountError
 from routes import MAX_REQUEST_BYTES, UPSTREAM_FAILED, err
@@ -23,6 +24,7 @@ def create_app(mail_app):
         docs_path=None,
         spec_path=None,
     )
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
     app.config["MAIL_APP"] = mail_app
     app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
     app.config["JSON_ENSURE_ASCII"] = False
