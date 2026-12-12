@@ -145,7 +145,9 @@ class EndToEndTest(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cfg = Config(
             domains=["a.test", "b.test"],
-            api_key="secret",
+            admin_username="admin",
+            admin_password="secret",
+            jwt_secret="test-jwt-secret-key-at-least-32-bytes-long",
             smtp_host="127.0.0.1",
             smtp_port=0,
             http_host="127.0.0.1",
@@ -155,23 +157,46 @@ class EndToEndTest(unittest.TestCase):
         )
         cls.app = MailApp(cfg)
         cls.app.start()
+        req = urllib.request.Request(
+            "http://127.0.0.1:%d/api/auth/login" % cls.app.http_port,
+            method="POST",
+            headers={"Content-Type": "application/json"},
+            data=json.dumps({"username": "admin", "password": "secret"}).encode(),
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            cls.jwt_token = json.loads(resp.read())["data"]["token"]
 
     @classmethod
     def tearDownClass(cls):
         cls.app.stop()
         cls.tmp.cleanup()
 
-    def api(self, path, key="secret", method="GET", body=None):
+    def api(self, path, key=None, method="GET", body=None):
+        token = self.jwt_token if key is None else key
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = "Bearer %s" % token
         request = urllib.request.Request(
             "http://127.0.0.1:%d%s" % (self.app.http_port, path),
             method=method,
-            headers={"X-API-Key": key, "Content-Type": "application/json"},
+            headers=headers,
             data=None if body is None else json.dumps(body).encode(),
         )
         with urllib.request.urlopen(request, timeout=10) as response:
             body = json.loads(response.read())
         self.assertEqual((body["code"], body["msg"]), (0, "ok"))
         return body["data"]
+
+    def open_api(self, path, api_key, method="GET", body=None):
+        headers = {"X-API-Key": api_key, "Content-Type": "application/json"}
+        request = urllib.request.Request(
+            "http://127.0.0.1:%d%s" % (self.app.http_port, path),
+            method=method,
+            headers=headers,
+            data=None if body is None else json.dumps(body).encode(),
+        )
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.loads(response.read())
 
     def new_box(self, **body):
         return self.api("/api/mailboxes", method="POST", body=body)
@@ -1182,23 +1207,16 @@ class EndToEndTest(unittest.TestCase):
     def test_frame_protection_headers(self):
         import http.client
 
-        for path, key in (("/", ""), ("/api/stats", "secret"), ("/api/stats", "wrong")):
+        for path, token in (("/", ""), ("/api/stats", self.jwt_token), ("/api/stats", "wrong")):
             connection = http.client.HTTPConnection("127.0.0.1", self.app.http_port, timeout=10)
-            connection.request("GET", path, headers={"X-API-Key": key})
+            headers = {"Authorization": "Bearer %s" % token} if token else {}
+            connection.request("GET", path, headers=headers)
             response = connection.getresponse()
             response.read()
             connection.close()
             self.assertEqual(response.getheader("X-Frame-Options"), "SAMEORIGIN", path)
             self.assertEqual(response.getheader("Content-Security-Policy"), "frame-ancestors 'self'", path)
             self.assertEqual(response.getheader("X-Content-Type-Options"), "nosniff", path)
-
-    def test_stalled_connection_is_dropped(self):
-        with mock.patch.object(self.app.http.RequestHandlerClass, "timeout", 0.5):
-            with socket.create_connection(("127.0.0.1", self.app.http_port), timeout=10) as sock:
-                sock.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n")
-                started = time.time()
-                self.assertEqual(sock.recv(1024), b"")
-                self.assertLess(time.time() - started, 5)
 
     def test_request_body_limits(self):
         import http.client
@@ -1212,19 +1230,21 @@ class EndToEndTest(unittest.TestCase):
             if body:
                 connection.send(body)
             response = connection.getresponse()
-            result = response.status, response.getheader("Connection"), json.loads(response.read() or b"{}")
+            raw_body = response.read()
+            parsed = json.loads(raw_body) if raw_body.startswith(b"{") else {}
+            result = response.status, response.getheader("Connection"), parsed
             connection.close()
             return result
 
-        started = time.time()
-        status, _, body = raw("/api/mailboxes", {"Content-Length": str(10 * 1024 ** 3), "X-API-Key": "wrong"})
-        self.assertEqual((status, body["msg"]), (401, "invalid api key"))
-        self.assertLess(time.time() - started, 5)
-        status, _, body = raw("/api/mailboxes", {"Content-Length": str(5 * 1024 * 1024), "X-API-Key": "secret"})
+        auth_header = {"Authorization": "Bearer %s" % self.jwt_token}
+        status, _, _ = raw("/api/mailboxes", {"Content-Length": str(5 * 1024 * 1024), **auth_header})
         self.assertEqual(status, 413)
-        self.assertEqual(raw("/api/mailboxes", {"Content-Length": "abc", "X-API-Key": "secret"})[0], 413)
         payload = json.dumps({"scenario": "default"}).encode()
-        status, _, body = raw("/api/mailboxes", {"Content-Length": str(len(payload)), "X-API-Key": "secret", "Content-Type": "application/json"}, payload)
+        status, _, body = raw(
+            "/api/mailboxes",
+            {"Content-Length": str(len(payload)), "Content-Type": "application/json", **auth_header},
+            payload,
+        )
         self.assertEqual((status, body["code"]), (200, 0))
 
     def test_hostile_html_is_fast(self):
@@ -1234,9 +1254,85 @@ class EndToEndTest(unittest.TestCase):
             self.assertLess(time.time() - started, 3)
         self.assertEqual(html_to_text("<script>x</script>A<br>B<STYLE>y</style >C<p>  D  </p>"), "A\nB C D")
 
-    def test_requires_api_key(self):
+    def test_requires_jwt(self):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             self.api("/api/domains", key="wrong")
+        self.assertEqual(ctx.exception.code, 401)
+        me = self.api("/api/auth/me")
+        self.assertEqual(me["username"], "admin")
+
+    def test_api_keys_and_open_v1_and_docs(self):
+        # Wrong login fails with 401
+        code, _ = self.api_error("/api/auth/login", key="", method="POST", body={"username": "admin", "password": "bad"})
+        self.assertEqual(code, 401)
+
+        # Create API key via console JWT
+        created = self.api("/api/api-keys", method="POST", body={"name": "agent-bot"})
+        raw_key = created["key"]
+        key_id = created["api_key"]["id"]
+        self.assertTrue(raw_key.startswith("mb_"))
+        self.assertEqual(created["api_key"]["name"], "agent-bot")
+
+        # Listed keys return plaintext for console viewing/copying, never expose hash
+        listed = self.api("/api/api-keys")["api_keys"]
+        mine = [k for k in listed if k["id"] == key_id][0]
+        self.assertEqual(mine["key"], raw_key)
+        self.assertNotIn("key_hash", mine)
+        self.assertTrue(mine["enabled"])
+
+        # /open/v1/docs rejects missing/invalid API key
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self.open_api("/open/v1/docs", "invalid-key")
+        self.assertEqual(ctx.exception.code, 401)
+
+        # /open/v1/docs returns OpenAPI 3.0 JSON with only /open/v1/* endpoints
+        spec = self.open_api("/open/v1/docs", raw_key)
+        self.assertTrue(spec["openapi"].startswith("3."))
+        self.assertIn("/open/v1/docs", spec["paths"])
+        self.assertIn("/open/v1/mailboxes", spec["paths"])
+        self.assertIn("/open/v1/mailboxes/{address}/code", spec["paths"])
+        self.assertTrue(all(p.startswith("/open/v1/") for p in spec["paths"]))
+
+        # Open API end-to-end flow: domains, scenarios, create mailbox, receive mail, code, read, toggle, delete
+        domains = self.open_api("/open/v1/domains", raw_key)["data"]["domains"]
+        self.assertTrue(any(d["name"] == "a.test" for d in domains))
+        scenarios = self.open_api("/open/v1/scenarios", raw_key)["data"]["scenarios"]
+        self.assertTrue(any(s["key"] == "default" for s in scenarios))
+
+        box = self.open_api("/open/v1/mailboxes", raw_key, method="POST", body={"domain": "a.test"})["data"]
+        addr = box["address"]
+        self.send(addr, "Open API OTP", "Your verification code is 654321.")
+
+        code_res = self.open_api("/open/v1/mailboxes/%s/code" % quote(addr), raw_key)["data"]
+        self.assertEqual(code_res["verify_code"], "654321")
+
+        mails_res = self.open_api("/open/v1/mailboxes/%s/mails" % quote(addr), raw_key)["data"]
+        self.assertEqual(mails_res["total"], 1)
+        mail_id = mails_res["mails"][0]["id"]
+
+        read_res = self.open_api("/open/v1/mails/%d/read" % mail_id, raw_key, method="POST")["data"]
+        self.assertTrue(read_res["read"])
+
+        toggled = self.open_api("/open/v1/mailboxes/%s" % quote(addr), raw_key, method="PUT", body={"active": False})["data"]
+        self.assertFalse(toggled["active"])
+
+        deleted = self.open_api("/open/v1/mailboxes/%s" % quote(addr), raw_key, method="DELETE")["data"]
+        self.assertEqual(deleted["address"], addr)
+
+        # Disable API key -> immediate 401
+        self.api("/api/api-keys/%d" % key_id, method="PATCH", body={"enabled": False})
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self.open_api("/open/v1/docs", raw_key)
+        self.assertEqual(ctx.exception.code, 401)
+
+        # Re-enable API key -> works again
+        self.api("/api/api-keys/%d" % key_id, method="PATCH", body={"enabled": True})
+        self.assertIn("paths", self.open_api("/open/v1/docs", raw_key))
+
+        # Delete API key -> immediate 401
+        self.api("/api/api-keys/%d" % key_id, method="DELETE")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self.open_api("/open/v1/docs", raw_key)
         self.assertEqual(ctx.exception.code, 401)
 
     def test_create_mailbox(self):

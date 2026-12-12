@@ -8,6 +8,10 @@ class Config:
     def __init__(self, **overrides):
         env = os.environ.get
         self.domains = [d.strip().lower() for d in env("MAIL_DOMAINS", "").split(",") if d.strip()]
+        self.admin_username = env("ADMIN_USERNAME", "admin").strip() or "admin"
+        self.admin_password = env("ADMIN_PASSWORD", "")
+        self.jwt_secret = env("JWT_SECRET", "")
+        self.jwt_expire_hours = float(env("JWT_EXPIRE_HOURS", "168"))
         self.api_key = env("API_KEY", "")
         self.smtp_host = env("SMTP_HOST", "0.0.0.0")
         self.smtp_port = int(env("SMTP_PORT", "25"))

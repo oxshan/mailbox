@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { api, clearKey, setKey, UnauthorizedError } from './api'
+import { api, clearToken, setToken, UnauthorizedError } from './api'
 import Icon from './Icon.vue'
 import { logout, ui } from './ui'
 import DomainsView from './views/DomainsView.vue'
@@ -11,6 +11,8 @@ import SendView from './views/SendView.vue'
 import SourcesView from './views/SourcesView.vue'
 import AccountsView from './views/AccountsView.vue'
 import TemplatesView from './views/TemplatesView.vue'
+import ApiKeysView from './views/ApiKeysView.vue'
+import ApiDocsView from './views/ApiDocsView.vue'
 
 const pages = [
   { key: 'mailboxes', label: '全部邮箱', icon: 'inbox', view: MailboxesView },
@@ -21,28 +23,33 @@ const pages = [
   { key: 'scenarios', label: '业务场景', icon: 'layers', view: ScenariosView },
   { key: 'templates', label: '邮件模板', icon: 'file', view: TemplatesView },
   { key: 'domains', label: '域名管理', icon: 'globe', view: DomainsView },
+  { key: 'api-keys', label: 'API Key', icon: 'key', view: ApiKeysView },
+  { key: 'docs', label: 'API 文档', icon: 'book', view: ApiDocsView },
 ] as const
 
 const route = ref(location.hash)
 const page = computed(() => pages.find((item) => route.value === `#/${item.key}`) ?? pages[0])
 const syncRoute = () => (route.value = location.hash)
 
-const keyInput = ref('')
+const usernameInput = ref('admin')
+const passwordInput = ref('')
 const loggingIn = ref(false)
 
 async function login() {
-  const key = keyInput.value.trim()
-  if (!key) return
+  const username = usernameInput.value.trim()
+  const password = passwordInput.value
+  if (!username || !password) return
   loggingIn.value = true
   ui.loginError = ''
-  setKey(key)
   try {
-    await api.domains()
+    const result = await api.login(username, password)
+    setToken(result.token)
     ui.authed = true
-    keyInput.value = ''
+    passwordInput.value = ''
   } catch (err) {
-    clearKey()
-    ui.loginError = err instanceof UnauthorizedError ? 'API Key 无效' : `连接失败：${(err as Error).message}`
+    clearToken()
+    ui.loginError =
+      err instanceof UnauthorizedError ? '用户名或密码错误' : `登录失败：${(err as Error).message}`
   } finally {
     loggingIn.value = false
   }
@@ -59,11 +66,13 @@ onBeforeUnmount(() => window.removeEventListener('hashchange', syncRoute))
         <span class="logo"><Icon name="mail" :size="18" /></span>
         <strong>Mailbox</strong>
       </div>
-      <p class="muted">输入 API Key 进入看板</p>
-      <label for="api-key">API Key</label>
-      <input id="api-key" v-model="keyInput" type="password" autocomplete="current-password" required />
+      <p class="muted">输入管理员账号密码进入看板</p>
+      <label for="login-username">用户名</label>
+      <input id="login-username" v-model="usernameInput" type="text" autocomplete="username" required />
+      <label for="login-password">密码</label>
+      <input id="login-password" v-model="passwordInput" type="password" autocomplete="current-password" required />
       <p v-if="ui.loginError" class="error" role="alert">{{ ui.loginError }}</p>
-      <button class="btn primary" type="submit" :disabled="loggingIn">{{ loggingIn ? '验证中…' : '进入看板' }}</button>
+      <button class="btn primary" type="submit" :disabled="loggingIn">{{ loggingIn ? '登录中…' : '登录看板' }}</button>
     </form>
   </main>
 

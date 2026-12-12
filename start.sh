@@ -36,8 +36,10 @@ fi
 http_port=$(grep -E '^HTTP_PORT=' .env | tail -1 | cut -d= -f2)
 echo "已启动"
 echo "看板地址：http://127.0.0.1:${http_port:-8080}"
-if grep -qE '^API_KEY=.+' .env; then
-  echo "API Key ：见 .env 中的 API_KEY"
+admin_user=$(grep -E '^ADMIN_USERNAME=' .env | tail -1 | cut -d= -f2)
+echo "管理员  ：${admin_user:-admin}"
+if grep -qE '^ADMIN_PASSWORD=.+' .env; then
+  echo "密码    ：见 .env 中的 ADMIN_PASSWORD"
 else
-  echo "API Key ：$("${compose[@]}" exec -T mailbox cat /data/api_key)"
+  echo "密码    ：$("${compose[@]}" exec -T mailbox cat /data/admin_password)"
 fi

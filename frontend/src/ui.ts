@@ -1,8 +1,8 @@
 import { reactive, ref, watch } from 'vue'
-import { clearKey, getKey, UnauthorizedError } from './api'
+import { clearToken, getToken, UnauthorizedError } from './api'
 
 export const ui = reactive({
-  authed: Boolean(getKey()),
+  authed: Boolean(getToken()),
   loginError: '',
   toast: '',
   toastKind: 'ok' as 'ok' | 'error',
@@ -26,13 +26,13 @@ export function notify(message: string, kind: 'ok' | 'error' = 'ok') {
 }
 
 export function logout(message = '') {
-  clearKey()
+  clearToken()
   ui.authed = false
   ui.loginError = message
 }
 
 export function fail(err: unknown, prefix: string) {
-  if (err instanceof UnauthorizedError) logout('API Key 无效，请重新输入')
+  if (err instanceof UnauthorizedError) logout('登录已过期，请重新登录')
   else notify(`${prefix}：${(err as Error).message}`, 'error')
 }
 

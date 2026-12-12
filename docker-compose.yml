@@ -6,7 +6,10 @@ services:
     restart: unless-stopped
     environment:
       MAIL_DOMAINS: ${MAIL_DOMAINS:-}
-      API_KEY: ${API_KEY:-}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      JWT_SECRET: ${JWT_SECRET:-}
+      JWT_EXPIRE_HOURS: ${JWT_EXPIRE_HOURS:-168}
       RETENTION_HOURS: ${RETENTION_HOURS:-24}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       FORWARD_HOURLY_LIMIT: ${FORWARD_HOURLY_LIMIT:-60}

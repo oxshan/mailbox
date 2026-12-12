@@ -173,13 +173,23 @@ export interface AccountSync {
   channel: string
 }
 
+export interface ApiKeyItem {
+  id: number
+  name: string
+  key_prefix: string
+  key: string
+  enabled: boolean
+  last_used_at: number | null
+  created_at: number
+}
+
 export class UnauthorizedError extends Error {}
 
-const KEY_STORAGE = 'mailbox_api_key'
+const TOKEN_STORAGE = 'mailbox_jwt_token'
 
-export const getKey = () => localStorage.getItem(KEY_STORAGE) ?? ''
-export const setKey = (key: string) => localStorage.setItem(KEY_STORAGE, key)
-export const clearKey = () => localStorage.removeItem(KEY_STORAGE)
+export const getToken = () => localStorage.getItem(TOKEN_STORAGE) ?? ''
+export const setToken = (token: string) => localStorage.setItem(TOKEN_STORAGE, token)
+export const clearToken = () => localStorage.removeItem(TOKEN_STORAGE)
 
 const paging = (limit: number, offset: number) => ({ limit: String(limit), offset: String(offset) })
 
@@ -187,22 +197,53 @@ interface RequestOptions {
   method?: string
   params?: Record<string, string>
   body?: unknown
+  auth?: boolean
 }
 
-async function request<T>(path: string, { method = 'GET', params = {}, body }: RequestOptions = {}): Promise<T> {
+async function request<T>(
+  path: string,
+  { method = 'GET', params = {}, body, auth = true }: RequestOptions = {},
+): Promise<T> {
   const query = new URLSearchParams(params).toString()
+  const headers: Record<string, string> = {}
+  if (auth && getToken()) headers['Authorization'] = `Bearer ${getToken()}`
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
   const response = await fetch(`/api/${path}${query ? `?${query}` : ''}`, {
     method,
-    headers: { 'X-API-Key': getKey(), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   })
-  if (response.status === 401) throw new UnauthorizedError('API Key 无效')
+  if (response.status === 401) throw new UnauthorizedError('登录已过期或凭据无效')
   const reply: { code: number; msg: string; data: T } = await response.json()
   if (reply.code !== 0) throw new Error(reply.msg || `请求失败 (${response.status})`)
   return reply.data
 }
 
 export const api = {
+  login: (username: string, password: string) =>
+    request<{ token: string; username: string; expires_at: number }>('auth/login', {
+      method: 'POST',
+      body: { username, password },
+      auth: false,
+    }),
+  me: () => request<{ username: string }>('auth/me'),
+
+  apiKeys: () => request<{ api_keys: ApiKeyItem[] }>('api-keys').then((r) => r.api_keys),
+  createApiKey: (name: string) =>
+    request<{ api_key: ApiKeyItem; key: string }>('api-keys', { method: 'POST', body: { name } }),
+  updateApiKey: (id: number, changes: { enabled?: boolean; name?: string }) =>
+    request<{ id: number }>(`api-keys/${id}`, { method: 'PATCH', body: changes }),
+  deleteApiKey: (id: number) => request<{ id: number }>(`api-keys/${id}`, { method: 'DELETE' }),
+
+  openApiSpec: async (): Promise<Record<string, unknown>> => {
+    const response = await fetch('/api/docs/openapi.json', {
+      headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {},
+    })
+    if (response.status === 401) throw new UnauthorizedError('登录已过期或凭据无效')
+    if (!response.ok) throw new Error(`加载文档失败 (${response.status})`)
+    return response.json()
+  },
+
   domains: () => request<{ domains: Domain[] }>('domains').then((r) => r.domains),
   createDomain: (name: string, note: string, subdomains: boolean) =>
     request<{ id: number }>('domains', { method: 'POST', body: { name, note, subdomains } }),

@@ -56,6 +56,10 @@ CREATE TABLE IF NOT EXISTS sent_mails (
 CREATE TABLE IF NOT EXISTS forwards (
     id INTEGER PRIMARY KEY AUTOINCREMENT, address TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL DEFAULT 1,
     note TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS api_keys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, key_prefix TEXT NOT NULL,
+    key_hash TEXT NOT NULL UNIQUE, key_value TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
+    last_used_at REAL, created_at REAL NOT NULL);
 """
 
 
@@ -92,6 +96,7 @@ class Store:
         self.add_column("mailboxes", "account_id", "INTEGER")
         self.add_column("mails", "html", "TEXT NOT NULL DEFAULT ''")
         self.add_column("domains", "subdomains", "INTEGER NOT NULL DEFAULT 0")
+        self.add_column("api_keys", "key_value", "TEXT NOT NULL DEFAULT ''")
         self.execute(
             "INSERT OR IGNORE INTO scenarios (key, name, created_at) VALUES (?, '默认场景', ?)",
             (DEFAULT_SCENARIO, time.time()),
@@ -346,3 +351,55 @@ class Store:
             " AND address NOT IN (SELECT DISTINCT address FROM mails WHERE deleted_at IS NULL)",
             (now, cutoff),
         )
+
+    def list_api_keys(self):
+        rows = self.query(
+            "SELECT id, name, key_prefix, key_value AS key, enabled, last_used_at, created_at"
+            " FROM api_keys ORDER BY id DESC"
+        )
+        for row in rows:
+            row["enabled"] = bool(row["enabled"])
+        return rows
+
+    def create_api_key(self, name, key_prefix, key_hash, key_value=""):
+        now = time.time()
+        new_id = self.insert(
+            "INSERT INTO api_keys (name, key_prefix, key_hash, key_value, enabled, created_at)"
+            " VALUES (?, ?, ?, ?, 1, ?)",
+            (name, key_prefix, key_hash, key_value, now),
+        )
+        return {
+            "id": new_id,
+            "name": name,
+            "key_prefix": key_prefix,
+            "key": key_value,
+            "enabled": True,
+            "last_used_at": None,
+            "created_at": now,
+        }
+
+    def get_api_key_by_hash(self, key_hash):
+        rows = self.query(
+            "SELECT id, name, key_prefix, enabled, last_used_at, created_at FROM api_keys WHERE key_hash = ?",
+            (key_hash,),
+        )
+        if not rows:
+            return None
+        row = rows[0]
+        row["enabled"] = bool(row["enabled"])
+        return row
+
+    def touch_api_key(self, key_id):
+        self.execute("UPDATE api_keys SET last_used_at = ? WHERE id = ?", (time.time(), key_id))
+
+    def update_api_key(self, key_id, enabled=None, name=None):
+        rows = self.query("SELECT enabled, name FROM api_keys WHERE id = ?", (key_id,))
+        if not rows:
+            return False
+        new_enabled = rows[0]["enabled"] if enabled is None else int(bool(enabled))
+        new_name = rows[0]["name"] if name is None else name
+        self.execute("UPDATE api_keys SET enabled = ?, name = ? WHERE id = ?", (new_enabled, new_name, key_id))
+        return True
+
+    def delete_api_key(self, key_id):
+        return bool(self.execute("DELETE FROM api_keys WHERE id = ?", (key_id,)))

@@ -8,7 +8,9 @@ RUN yarn build
 FROM python:3.12-alpine
 RUN adduser -D -u 10001 mailbox && mkdir /data && chown mailbox:mailbox /data
 WORKDIR /app
-COPY backend/*.py backend/
+COPY backend/requirements.txt backend/requirements.txt
+RUN pip install --no-cache-dir -r backend/requirements.txt
+COPY backend/ backend/
 COPY --from=frontend /build/dist frontend/dist
 ENV PYTHONUNBUFFERED=1 \
     DATA_DIR=/data \

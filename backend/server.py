@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lightweight mailbox manager: SMTP receiver + HTTP API. Standard library only (Python 3.8+)."""
+"""Lightweight mailbox manager: SMTP receiver + APIFlask HTTP server."""
 import asyncio
 import os
 import re
@@ -8,11 +8,12 @@ import signal
 import threading
 import time
 from email.utils import parseaddr
-from http.server import ThreadingHTTPServer
+
+from waitress import create_server
 
 import accounts
 import trust
-from api import ApiHandler
+from app import create_app
 from config import Config
 from extract import _EMAIL, extract_for, parse_mail
 from outbound import SendError, send_via_resend
@@ -24,14 +25,15 @@ class MailApp:
     def __init__(self, cfg):
         self.cfg = cfg
         os.makedirs(cfg.data_dir, exist_ok=True)
-        if not cfg.api_key:
-            cfg.api_key = self.load_or_create_key()
+        self.admin_password = cfg.admin_password or self.load_or_create_secret("admin_password", 18)
+        self.jwt_secret = cfg.jwt_secret or self.load_or_create_secret("jwt_secret", 32)
         self.store = Store(os.path.join(cfg.data_dir, "mail.db"), cfg.domains)
         if self.store.retired:
             print("old database kept as %s; started with an empty one" % self.store.retired, flush=True)
         self.instance_id = secrets.token_hex(8)
         self.loop = None
         self.http = None
+        self.flask_app = create_app(self)
         self.smtp_port = self.http_port = None
         self.smtp_error = None
         self.stopped = threading.Event()
@@ -39,18 +41,18 @@ class MailApp:
         self.authorizations = {}
 
     @property
-    def key_file(self):
-        return os.path.join(self.cfg.data_dir, "api_key")
+    def password_file(self):
+        return os.path.join(self.cfg.data_dir, "admin_password")
 
-    def load_or_create_key(self):
-        path = self.key_file
+    def load_or_create_secret(self, filename, nbytes=24):
+        path = os.path.join(self.cfg.data_dir, filename)
         if os.path.isfile(path):
             with open(path) as handle:
                 return handle.read().strip()
-        key = secrets.token_urlsafe(24)
+        secret = secrets.token_urlsafe(nbytes)
         with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
-            handle.write(key)
-        return key
+            handle.write(secret)
+        return secret
 
     def ingest(self, recipient, mail, received_at=None, peer=None):
         """Store a mail under the address it reached us at, or under the alias it was forwarded from.
@@ -213,29 +215,34 @@ class MailApp:
             self.purge_once()
 
     def start(self):
-        handler = type("Handler", (ApiHandler,), {"app": self})
-        self.http = ThreadingHTTPServer((self.cfg.http_host, self.cfg.http_port), handler)
-        self.http.daemon_threads = True
-        self.http_port = self.http.server_address[1]
+        self.http = create_server(
+            self.flask_app,
+            host=self.cfg.http_host,
+            port=self.cfg.http_port,
+            threads=16,
+            channel_timeout=30,
+            max_request_body_size=4 * 1024 * 1024,
+        )
+        self.http_port = int(self.http.effective_port)
         ready = threading.Event()
-        for target, args in ((self.run_smtp, (ready,)), (self.http.serve_forever, ()), (self.run_purge, ()), (self.run_sync, ())):
+        for target, args in ((self.run_smtp, (ready,)), (self.http.run, ()), (self.run_purge, ()), (self.run_sync, ())):
             threading.Thread(target=target, args=args, daemon=True).start()
         ready.wait()
         if self.smtp_error:
-            self.http.shutdown()
-            self.http.server_close()
+            self.http.close()
             raise self.smtp_error
 
     def stop(self):
         self.stopped.set()
-        self.http.shutdown()
-        self.http.server_close()
-        self.loop.call_soon_threadsafe(self.loop.stop)
+        if self.http:
+            self.http.close()
+        if self.loop:
+            self.loop.call_soon_threadsafe(self.loop.stop)
 
 
 def main():
     cfg = Config()
-    from_env = bool(cfg.api_key)
+    from_env = bool(cfg.admin_password)
     app = MailApp(cfg)
     try:
         app.start()
@@ -244,7 +251,7 @@ def main():
     print("domains : %s" % (", ".join(sorted(app.store.domain_names())) or "none yet, add them in the dashboard"), flush=True)
     print("smtp    : %s:%d" % (cfg.smtp_host, app.smtp_port), flush=True)
     print("http    : %s:%d" % (cfg.http_host, app.http_port), flush=True)
-    print("api key : %s" % ("from API_KEY env" if from_env else "stored in %s" % app.key_file), flush=True)
+    print("admin   : %s (%s)" % (cfg.admin_username, "from ADMIN_PASSWORD env" if from_env else "password stored in %s" % app.password_file), flush=True)
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
