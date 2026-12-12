@@ -1280,10 +1280,36 @@ class EndToEndTest(unittest.TestCase):
         self.assertNotIn("key_hash", mine)
         self.assertTrue(mine["enabled"])
 
-        # /open/v1/docs rejects missing/invalid API key
+        # /open/v1/* rejects missing/invalid API key BEFORE body schema validation (returns 401, not 422)
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             self.open_api("/open/v1/docs", "invalid-key")
         self.assertEqual(ctx.exception.code, 401)
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self.open_api("/open/v1/send", "invalid-key", method="POST", body={})
+        self.assertEqual(ctx.exception.code, 401)
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self.open_api("/open/v1/mailboxes/a@a.test", "invalid-key", method="PUT", body={})
+        self.assertEqual(ctx.exception.code, 401)
+
+        # Missing /assets/* returns 404 instead of SPA index.html
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen("http://127.0.0.1:%d/assets/missing-chunk.js" % self.app.http_port, timeout=5)
+        self.assertEqual(ctx.exception.code, 404)
+
+        # TrustedProxyFix ignores X-Forwarded-For when peer is a public IP
+        c = self.app.flask_app.test_client()
+        r_pub = c.get(
+            "/open/v1/docs",
+            headers={"X-API-Key": raw_key, "X-Forwarded-Proto": "https", "X-Forwarded-Host": "spoofed.evil"},
+            environ_base={"REMOTE_ADDR": "8.8.8.8"},
+        )
+        self.assertNotIn("spoofed.evil", r_pub.get_json()["servers"][0]["url"])
+        r_priv = c.get(
+            "/open/v1/docs",
+            headers={"X-API-Key": raw_key, "X-Forwarded-Proto": "https", "X-Forwarded-Host": "mailbox.oxshan.me"},
+            environ_base={"REMOTE_ADDR": "172.18.0.1"},
+        )
+        self.assertEqual(r_priv.get_json()["servers"][0]["url"], "https://mailbox.oxshan.me")
 
         # /open/v1/docs returns OpenAPI 3.0 JSON with only /open/v1/* endpoints
         spec = self.open_api("/open/v1/docs", raw_key)

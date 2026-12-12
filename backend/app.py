@@ -1,9 +1,10 @@
 """APIFlask application factory: registers console/open blueprints, error handlers, and SPA static serving."""
+import ipaddress
 import mimetypes
 import os
 
 from apiflask import APIFlask, HTTPError
-from flask import Response
+from flask import Response, request
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -16,6 +17,28 @@ from routes.open_v1 import bp as open_v1_bp
 from sources import SourceError
 
 
+def _is_trusted_proxy(remote_addr):
+    """Only honor X-Forwarded-* when the immediate peer is loopback or private/Docker bridge."""
+    if not remote_addr:
+        return False
+    try:
+        addr = ipaddress.ip_address(remote_addr)
+        return addr.is_loopback or addr.is_private
+    except ValueError:
+        return False
+
+
+class TrustedProxyFix:
+    def __init__(self, wsgi_app):
+        self.raw_app = wsgi_app
+        self.proxy_app = ProxyFix(wsgi_app, x_for=1, x_proto=1, x_host=1)
+
+    def __call__(self, environ, start_response):
+        if _is_trusted_proxy(environ.get("REMOTE_ADDR", "")):
+            return self.proxy_app(environ, start_response)
+        return self.raw_app(environ, start_response)
+
+
 def create_app(mail_app):
     app = APIFlask(
         "mailbox",
@@ -24,7 +47,7 @@ def create_app(mail_app):
         docs_path=None,
         spec_path=None,
     )
-    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+    app.wsgi_app = TrustedProxyFix(app.wsgi_app)
     app.config["MAIL_APP"] = mail_app
     app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
     app.config["JSON_ENSURE_ASCII"] = False
@@ -83,16 +106,26 @@ def create_app(mail_app):
         return err(exc.code or 500, exc.description or "request error")
 
     def serve_static(path):
+        clean = path.lstrip("/")
         root = os.path.realpath(mail_app.cfg.static_dir)
-        target = os.path.realpath(os.path.join(root, path.lstrip("/")))
+        target = os.path.realpath(os.path.join(root, clean))
+        is_asset = clean.startswith("assets/")
         if not target.startswith(root + os.sep) or not os.path.isfile(target):
+            if is_asset:
+                return err(404, "asset not found")
             target = os.path.join(root, "index.html")
+            is_asset = False
         if not os.path.isfile(target):
             return err(404, "frontend not built")
         with open(target, "rb") as handle:
             body = handle.read()
         mimetype = mimetypes.guess_type(target)[0] or "application/octet-stream"
-        return Response(body, status=200, mimetype=mimetype)
+        resp = Response(body, status=200, mimetype=mimetype)
+        if is_asset:
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif os.path.basename(target) == "index.html":
+            resp.headers["Cache-Control"] = "no-cache"
+        return resp
 
     @app.route("/", methods=["GET"], endpoint="spa_root")
     def spa_root():
@@ -102,9 +135,7 @@ def create_app(mail_app):
     def spa_path(path):
         if path == "api" or path.startswith("api/") or path == "open" or path.startswith("open/"):
             return err(404, "not found")
-        from flask import request as _req
-
-        if _req.method != "GET":
+        if request.method != "GET":
             return err(405, "method not allowed")
         return serve_static(path)
 

@@ -12,7 +12,7 @@ import accounts
 import mxcheck
 import sources
 from accounts import AccountError
-from auth import require_jwt
+from auth import check_jwt, require_jwt
 from extract import _EMAIL, compile_template, extract_with_template
 from routes import (
     MAX_FORWARDS,
@@ -40,6 +40,11 @@ from routes import (
 from store import DEFAULT_SCENARIO
 
 bp = APIBlueprint("admin", __name__, url_prefix="/api", enable_openapi=False)
+
+
+@bp.before_request
+def _enforce_jwt():
+    return check_jwt()
 
 
 def _app():
@@ -363,19 +368,26 @@ def post_accounts():
     return ok({"added": added, "skipped": skipped})
 
 
+def _prune_authorizations(mail_app, now):
+    with mail_app.auth_lock:
+        expired = [k for k, pending in list(mail_app.authorizations.items()) if pending["expires_at"] < now]
+        for k in expired:
+            mail_app.authorizations.pop(k, None)
+
+
 @bp.post("/accounts/authorize")
 @require_jwt
 def authorize_account():
     mail_app = _app()
     params = json_params()
     now = time.time()
-    for key in [k for k, pending in mail_app.authorizations.items() if pending["expires_at"] < now]:
-        del mail_app.authorizations[key]
+    _prune_authorizations(mail_app, now)
     if "id" not in params:
         reply = accounts.start_authorization(mail_app.cfg)
         key = secrets.token_urlsafe(12)
         expires_in = int(reply.get("expires_in", 900))
-        mail_app.authorizations[key] = {"device_code": reply["device_code"], "expires_at": now + expires_in}
+        with mail_app.auth_lock:
+            mail_app.authorizations[key] = {"device_code": reply["device_code"], "expires_at": now + expires_in}
         return ok(
             {
                 "id": key,
@@ -386,17 +398,20 @@ def authorize_account():
             }
         )
     key = str(params["id"])
-    pending = mail_app.authorizations.get(key)
+    with mail_app.auth_lock:
+        pending = mail_app.authorizations.get(key)
     if not pending or "device_code" not in pending:
         raise ValueError("这次授权已过期，请重新开始")
     try:
         result = accounts.finish_authorization(mail_app.cfg, pending["device_code"])
     except AccountError:
-        mail_app.authorizations.pop(key, None)
+        with mail_app.auth_lock:
+            mail_app.authorizations.pop(key, None)
         raise
     if result is None:
         return ok({"status": "pending"})
-    mail_app.authorizations.pop(key, None)
+    with mail_app.auth_lock:
+        mail_app.authorizations.pop(key, None)
     return ok(_save_signed_in(mail_app, *result))
 
 
@@ -406,12 +421,12 @@ def authorize_callback():
     mail_app = _app()
     params = json_params()
     now = time.time()
-    for key in [k for k, pending in mail_app.authorizations.items() if pending["expires_at"] < now]:
-        del mail_app.authorizations[key]
+    _prune_authorizations(mail_app, now)
     if not str(params.get("callback_url", "")).strip():
         link, state, verifier = accounts.authorization_link(mail_app.cfg)
         expires_in = 600
-        mail_app.authorizations[state] = {"verifier": verifier, "expires_at": now + expires_in}
+        with mail_app.auth_lock:
+            mail_app.authorizations[state] = {"verifier": verifier, "expires_at": now + expires_in}
         return ok({"url": link, "redirect_uri": mail_app.cfg.ms_redirect_uri, "expires_in": expires_in})
     callback = accounts.callback_params(params["callback_url"])
     if callback.get("error"):
@@ -419,7 +434,8 @@ def authorize_callback():
         raise ValueError("微软登录：%s" % detail.splitlines()[0][:200])
     if not callback.get("code"):
         raise ValueError("这个地址里没有授权码，请复制登录后浏览器地址栏里的完整地址")
-    pending = mail_app.authorizations.pop(callback.get("state", ""), None)
+    with mail_app.auth_lock:
+        pending = mail_app.authorizations.pop(callback.get("state", ""), None)
     if not pending or "verifier" not in pending:
         raise ValueError("这个地址不属于一次进行中的授权，或已超过 10 分钟，请重新获取登录链接")
     return ok(_save_signed_in(mail_app, *accounts.redeem_code(mail_app.cfg, callback["code"], pending["verifier"])))

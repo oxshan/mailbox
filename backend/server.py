@@ -38,6 +38,7 @@ class MailApp:
         self.smtp_error = None
         self.stopped = threading.Event()
         self.account_locks = {}
+        self.auth_lock = threading.Lock()
         self.authorizations = {}
 
     @property
@@ -214,6 +215,13 @@ class MailApp:
         while not self.stopped.wait(600):
             self.purge_once()
 
+    def run_http(self):
+        try:
+            self.http.run()
+        except OSError:
+            if not self.stopped.is_set():
+                raise
+
     def start(self):
         self.http = create_server(
             self.flask_app,
@@ -225,7 +233,7 @@ class MailApp:
         )
         self.http_port = int(self.http.effective_port)
         ready = threading.Event()
-        for target, args in ((self.run_smtp, (ready,)), (self.http.run, ()), (self.run_purge, ()), (self.run_sync, ())):
+        for target, args in ((self.run_smtp, (ready,)), (self.run_http, ()), (self.run_purge, ()), (self.run_sync, ())):
             threading.Thread(target=target, args=args, daemon=True).start()
         ready.wait()
         if self.smtp_error:

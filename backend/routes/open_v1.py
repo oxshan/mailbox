@@ -5,7 +5,7 @@ from apiflask import APIBlueprint, Schema
 from apiflask.fields import Boolean, Float, Integer, Raw, String
 from flask import current_app, jsonify, request
 
-from auth import require_api_key
+from auth import check_api_key, require_api_key
 from routes import (
     UPSTREAM_FAILED,
     create_mailbox,
@@ -29,6 +29,11 @@ bp = APIBlueprint(
     url_prefix="/open/v1",
     tag={"name": "Open API v1", "description": "对外开放接口，使用 X-API-Key 或 Authorization: Bearer <API_KEY> 鉴权"},
 )
+
+
+@bp.before_request
+def _enforce_api_key():
+    return check_api_key()
 
 
 def _app():

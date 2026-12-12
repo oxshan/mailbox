@@ -2,10 +2,15 @@
 from apiflask import APIBlueprint
 from flask import current_app
 
-from auth import generate_api_key, require_jwt
+from auth import check_jwt, generate_api_key, require_jwt
 from routes import as_bool, json_params, ok
 
 bp = APIBlueprint("api_keys", __name__, url_prefix="/api/api-keys", enable_openapi=False)
+
+
+@bp.before_request
+def _enforce_jwt():
+    return check_jwt()
 
 
 @bp.get("")
